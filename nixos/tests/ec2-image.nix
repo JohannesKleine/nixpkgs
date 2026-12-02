@@ -30,11 +30,12 @@ let
           # (see testing/test-instrumentation.nix) and is incompatible with
           # the configuration in virtualisation/amazon-image.nix.
           systemd.services."serial-getty@ttyS0".enable = mkForce false;
+          systemd.services."serial-getty@ttyAMA0".enable = mkForce false;
 
           # Make /dev/console point to serial console for proper capture
           # test-instrumentation.nix adds console=tty0, so we need to add console=ttyS0 AFTER it
           # The last console= parameter takes precedence for /dev/console
-          boot.kernelParams = mkAfter [ "console=ttyS0" ];
+          boot.kernelParams = mkAfter [ (if pkgs.stdenv.hostPlatform.isAarch64 then "console=ttyAMA0" else "console=ttyS0") ];
 
           # Configure VLAN networking to match test framework setup
           networking.interfaces.eth0 = {
@@ -175,6 +176,17 @@ in
           disk_image = os.path.join(image_dir, "machine.qcow2")
           QEMU = "${nodes.machine.virtualisation.qemu.package}"
           QEMU_IMG = f"{QEMU}/bin/qemu-img"
+          arch_flags = ""
+          if ${if pkgs.stdenv.hostPlatform.isAarch64 then "True" else "False"}:
+              import shutil
+              ovmf_vars = os.path.join(image_dir, "AAVMF_VARS.fd")
+              shutil.copyfile("${pkgs.OVMF.fd}/FV/AAVMF_VARS.fd", ovmf_vars)
+              os.chmod(ovmf_vars, 0o600)
+              arch_flags = (
+                  " -machine virt,gic-version=max -cpu max"
+                  + " -drive if=pflash,format=raw,unit=0,readonly=on,file=${pkgs.OVMF.fd}/FV/AAVMF_CODE.fd"
+                  + f" -drive if=pflash,format=raw,unit=1,file={ovmf_vars}"
+              )
           subprocess.check_call([
               QEMU_IMG, "create", "-f", "qcow2", "-F", "qcow2",
               "-o", "backing_file=${image}", disk_image
@@ -195,7 +207,7 @@ in
           )
 
           start_command = (
-              f"{QEMU}/bin/qemu-kvm -m 1024"
+              f"{QEMU}/bin/qemu-kvm -m 1024" + arch_flags
               + f" -drive file={disk_image},if=virtio,werror=report"
               + vlan_net
               + metadata_net
